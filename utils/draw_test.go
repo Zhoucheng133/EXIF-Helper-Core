@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/disintegration/imaging"
+	xdraw "golang.org/x/image/draw"
 )
 
 func watermarkInfo() EXIFInfo {
@@ -161,6 +163,49 @@ func TestWatermarkBrands(t *testing.T) {
 		info := EXIFInfo{CamMake: makeName}
 		if c := opts.caption(info); c.logo == nil || c.logo.Bounds().Empty() || len(c.left)+len(c.right) != 0 {
 			t.Errorf("missing or duplicated logo: %s", makeName)
+		}
+	}
+}
+
+func TestLogoVariants(t *testing.T) {
+	for _, name := range []string{"apple", "fujifilm", "hasselblad", "honor", "panasonic", "sony", "nikon"} {
+		original := loadLogo(name)
+		light := loadLogo(name + "_light")
+		if name == "nikon" {
+			light = original
+		}
+		if original == nil || light == nil {
+			t.Fatalf("missing logo for %s", name)
+		}
+		for _, opts := range []ImageOptions{{Dark: true}, {Mode: "bar"}, {Mode: "overlay"}} {
+			opts.Fields = []string{"camMake"}
+			want := original
+			if opts.Dark || opts.Mode == "overlay" {
+				want = light
+			}
+			if opts.caption(EXIFInfo{CamMake: name}).logo != want {
+				t.Errorf("wrong logo for %s with %+v", name, opts)
+			}
+		}
+	}
+}
+
+func TestNikonLogoKeepsOriginalColors(t *testing.T) {
+	info := EXIFInfo{CamMake: "Nikon"}
+	logo := brandLogo(info.CamMake, false)
+	for _, opts := range []ImageOptions{{Mode: "bar"}, {Mode: "bar", Dark: true}, {Mode: "overlay"}} {
+		opts.Fields = []string{"camMake"}
+		layer := mustLayer(t, designWidth, 1000, info, opts)
+		// Nikon's opaque logo has black lettering on a yellow background.
+		want := image.NewNRGBA(image.Rect(0, 0, 88, 88))
+		xdraw.CatmullRom.Scale(want, want.Bounds(), logo, logo.Bounds(), draw.Src, nil)
+		start := image.Pt((designWidth-88)/2, layer.Bounds().Dy()-32-88)
+		for y := 0; y < 88; y++ {
+			for x := 0; x < 88; x++ {
+				if layer.NRGBAAt(start.X+x, start.Y+y) != want.NRGBAAt(x, y) {
+					t.Fatalf("logo recolored at %d,%d: %+v", x, y, opts)
+				}
+			}
 		}
 	}
 }

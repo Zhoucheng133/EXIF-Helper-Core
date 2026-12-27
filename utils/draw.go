@@ -40,7 +40,7 @@ type ImageOptions struct {
 var logos embed.FS
 var logoCache sync.Map
 
-func brandLogo(makeName string) image.Image {
+func brandLogo(makeName string, light bool) image.Image {
 	lower := strings.ToLower(makeName)
 	if strings.Contains(lower, "om digital") {
 		lower = "olympus"
@@ -50,25 +50,34 @@ func brandLogo(makeName string) image.Image {
 		if !strings.Contains(lower, name) {
 			continue
 		}
-		if cached, ok := logoCache.Load(name); ok {
-			return cached.(image.Image)
+		if light {
+			if img := loadLogo(name + "_light"); img != nil {
+				return img
+			}
 		}
-		file, err := logos.Open("assets/" + name + ".png")
-		if err != nil {
-			break
-		}
-		defer file.Close()
-		img, err := png.Decode(file)
-		if err != nil {
-			break
-		}
-		if img.Bounds().Dx() > 1400 {
-			img = imaging.Resize(img, 1400, 0, imaging.Linear)
-		}
-		logoCache.Store(name, img)
-		return img
+		return loadLogo(name)
 	}
 	return nil
+}
+
+func loadLogo(name string) image.Image {
+	if cached, ok := logoCache.Load(name); ok {
+		return cached.(image.Image)
+	}
+	file, err := logos.Open("assets/" + name + ".png")
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	img, err := png.Decode(file)
+	if err != nil {
+		return nil
+	}
+	if img.Bounds().Dx() > 1400 {
+		img = imaging.Resize(img, 1400, 0, imaging.Linear)
+	}
+	logoCache.Store(name, img)
+	return img
 }
 
 func coordinate(value float64, negative, positive string) string {
@@ -102,7 +111,7 @@ func (o ImageOptions) caption(info EXIFInfo) caption {
 		}
 	}
 	if selected["camMake"] {
-		c.logo = brandLogo(info.CamMake)
+		c.logo = brandLogo(info.CamMake, o.Dark || o.Mode == "overlay")
 		if c.logo == nil {
 			add(&c.left, "camMake", info.CamMake, "%s")
 		}
@@ -332,18 +341,7 @@ func WatermarkLayer(width, height int, info EXIFInfo, o ImageOptions) (*image.NR
 	}
 	if c.logo != nil {
 		rect := image.Rect(x0, px(centerY-logoH/2), x0+max(1, px(logoW)), px(centerY+logoH/2))
-		// Lift dark logo pixels on dark backgrounds while retaining brand colours.
-		scaled := image.NewNRGBA(image.Rect(0, 0, rect.Dx(), rect.Dy()))
-		xdraw.CatmullRom.Scale(scaled, scaled.Bounds(), c.logo, c.logo.Bounds(), draw.Src, nil)
-		if o.Dark || overlay {
-			for i := 0; i < len(scaled.Pix); i += 4 {
-				p := scaled.Pix[i : i+4]
-				if max(p[0], p[1], p[2]) < 105 {
-					p[0], p[1], p[2] = 255, 255, 255
-				}
-			}
-		}
-		draw.Draw(dst, rect, scaled, image.Point{}, draw.Over)
+		xdraw.CatmullRom.Scale(dst, rect, c.logo, c.logo.Bounds(), draw.Over, nil)
 	}
 	drawGroup := func(lines []line, groupH float64, isRight bool) {
 		y := centerY - groupH/2
