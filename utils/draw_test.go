@@ -305,3 +305,65 @@ func TestWatermarkRenderOrientationAndDraft(t *testing.T) {
 		t.Fatal("missing gradient or unexpected preview dimensions")
 	}
 }
+
+func TestWatermarkBalancedColumns(t *testing.T) {
+	faces, err := fontSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const date = "2026.10.09 12:34:56"
+	for _, tc := range []struct {
+		name, makeName      string
+		fields, left, right []string
+	}{
+		{"camera with logo", "Leica", []string{"camMake", "camModel", "iso", "captureTime", "gps"},
+			[]string{"Camera X", date}, []string{"ISO 320", "Sydney"}},
+		{"camera only", "", []string{"camModel", "iso", "captureTime", "gps"},
+			[]string{"Camera X", date}, []string{"ISO 320", "Sydney"}},
+		{"logo only on left", "Sony", []string{"camMake", "iso", "captureTime", "gps"},
+			[]string{date}, []string{"ISO 320", "Sydney"}},
+		{"text brand", "Studio", []string{"camMake", "camModel", "lenModel", "focal"},
+			[]string{"Studio", "Camera X"}, []string{"35mm", "Prime Lens"}},
+		{"already balanced", "", []string{"camModel", "lenModel", "iso", "captureTime"},
+			[]string{"Camera X", "Prime Lens"}, []string{"ISO 320", date}},
+		{"single centered group", "", []string{"iso", "captureTime", "gps"},
+			nil, []string{"ISO 320", date, "Sydney"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := watermarkInfo()
+			info.CamMake = tc.makeName
+			opts := ImageOptions{Fields: tc.fields, Place: "Sydney"}
+			layout := opts.caption(info).layout(faces)
+			check := func(lines []line, want []string) {
+				t.Helper()
+				if len(lines) != len(want) {
+					t.Fatalf("got %+v, want %v", lines, want)
+				}
+				for i, l := range lines {
+					if l.text != want[i] || l.bold != (i == 0) {
+						t.Fatalf("got %+v, want %v", lines, want)
+					}
+				}
+			}
+			check(layout.left, tc.left)
+			check(layout.right, tc.right)
+		})
+	}
+}
+
+func TestWatermarkBalanceRespectsWrapping(t *testing.T) {
+	faces, err := fontSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A long name already occupies two rows. Moving the timestamp would
+	// merely move the taller column to the other side.
+	c := caption{
+		left:  []string{strings.Repeat("Camera ", 30)},
+		right: []string{"35mm", "2026.10.09 12:34:56", "Sydney"},
+	}
+	got := c.layout(faces)
+	if len(got.left) != 2 || len(got.right) != 3 || got.right[1].text != c.right[1] {
+		t.Fatalf("wrapped model should keep its own column: %+v", got)
+	}
+}

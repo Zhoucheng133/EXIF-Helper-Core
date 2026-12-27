@@ -188,6 +188,7 @@ func textLines(fonts *typefaces, values []string, maxWidth float64) []line {
 	}
 	return lines
 }
+
 func lineBounds(lines []line) (w, h float64) {
 	for _, l := range lines {
 		w = max(w, l.width)
@@ -196,26 +197,52 @@ func lineBounds(lines []line) (w, h float64) {
 	return
 }
 
-func WatermarkLayer(width, height int, info EXIFInfo, o ImageOptions) (*image.NRGBA, error) {
-	if width < 1 || height < 1 || width > 65535 {
-		return nil, errors.New("invalid image dimensions")
+const captionMargin = 56.0
+
+type captionLayout struct {
+	left, right        []line
+	logoW, logoH, lead float64
+}
+
+func (l captionLayout) rows() int {
+	return max(len(l.left), len(l.right))
+}
+
+func (l captionLayout) imbalance() int {
+	return l.rows() - min(len(l.left), len(l.right))
+}
+
+// Preserve the primary headings and centered single groups. Try moving a
+// secondary line only when the actual wrapped columns are visibly uneven.
+func (c caption) layout(faces *typefaces) captionLayout {
+	initial := c.columns(faces)
+	if initial.imbalance() < 2 {
+		return initial
 	}
-	if o.Mode != "" && o.Mode != "bar" && o.Mode != "overlay" {
-		return nil, errors.New("invalid watermark mode")
+	switch {
+	case len(initial.right) > len(initial.left) && len(c.right) >= 2 && (len(c.left) > 0 || c.logo != nil):
+		// With exposure, time and location, put time under the camera.
+		c.left = append(c.left, c.right[1])
+		c.right = append([]string{c.right[0]}, c.right[2:]...)
+	case len(initial.left) > len(initial.right) && len(c.left) >= 2 && len(c.right) > 0:
+		// Keep a text-only brand with its model and move the lens.
+		last := len(c.left) - 1
+		c.right = append(c.right, c.left[last])
+		c.left = c.left[:last]
+	default:
+		return initial
 	}
-	c := o.caption(info)
-	if len(c.left)+len(c.right) == 0 && c.logo == nil {
-		return nil, errors.New("no selected EXIF values")
+	candidate := c.columns(faces)
+	if candidate.rows() < initial.rows() && candidate.imbalance() < initial.imbalance() {
+		return candidate
 	}
-	faces, err := fontSet()
-	if err != nil {
-		return nil, err
-	}
-	overlay := o.Mode == "overlay"
-	const margin = 56.0
+	return initial
+}
+
+func (c caption) columns(faces *typefaces) captionLayout {
 	const gap = 32.0
-	const available = designWidth - 2*margin
 	var logoW, logoH, lead float64
+	const available = designWidth - 2*captionMargin
 	if c.logo != nil {
 		ratio := float64(c.logo.Bounds().Dx()) / float64(c.logo.Bounds().Dy())
 		logoH = min(88.0, 225.0/ratio)
@@ -244,6 +271,28 @@ func WatermarkLayer(width, height int, info EXIFInfo, o ImageOptions) (*image.NR
 	}
 	left := textLines(faces, c.left, leftMax)
 	right := textLines(faces, c.right, rightMax)
+	return captionLayout{left, right, logoW, logoH, lead}
+}
+
+func WatermarkLayer(width, height int, info EXIFInfo, o ImageOptions) (*image.NRGBA, error) {
+	if width < 1 || height < 1 || width > 65535 {
+		return nil, errors.New("invalid image dimensions")
+	}
+	if o.Mode != "" && o.Mode != "bar" && o.Mode != "overlay" {
+		return nil, errors.New("invalid watermark mode")
+	}
+	c := o.caption(info)
+	if len(c.left)+len(c.right) == 0 && c.logo == nil {
+		return nil, errors.New("no selected EXIF values")
+	}
+	faces, err := fontSet()
+	if err != nil {
+		return nil, err
+	}
+	overlay := o.Mode == "overlay"
+	layout := c.layout(faces)
+	left, right := layout.left, layout.right
+	logoW, logoH, lead := layout.logoW, layout.logoH, layout.lead
 	lw, lh := lineBounds(left)
 	_, rh := lineBounds(right)
 	content := max(logoH, lh, rh)
@@ -277,7 +326,7 @@ func WatermarkLayer(width, height int, info EXIFInfo, o ImageOptions) (*image.NR
 	}
 	centerY := band - 32 - content/2
 	origin := (width - px(designWidth)) / 2
-	x0 := origin + px(margin)
+	x0 := origin + px(captionMargin)
 	if len(right) == 0 {
 		x0 = (width - px(lead+lw)) / 2
 	}
@@ -302,7 +351,7 @@ func WatermarkLayer(width, height int, info EXIFInfo, o ImageOptions) (*image.NR
 			face := faces.face(max(1.0, l.size*scale), l.bold)
 			x := x0 + px(lead)
 			if isRight {
-				x = width - origin - px(margin+l.width)
+				x = width - origin - px(captionMargin+l.width)
 				if len(left) == 0 && lead == 0 {
 					x = (width - px(l.width)) / 2
 				}
